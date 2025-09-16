@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Twilio WebRTC Test</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body { font-family: Arial, sans-serif; margin: 1.2rem; }
+    input, button { padding: .5rem; margin: .25rem 0; }
+    #log { white-space: pre-wrap; background:#f4f4f4; padding:.5rem; height:180px; overflow:auto; }
+    .status { font-weight:bold; }
+  </style>
+  <!-- Twilio Voice JS SDK 2.x (Access Token compatible) -->
+  <!-- Load local copy you placed at wwwroot/lib/twilio/twilio.min.js -->
+  <script src="/lib/twilio/twilio.min.js"></script>
+  <script>
+    function checkTwilio(){
+      if (typeof Twilio !== 'undefined') {
+        console.log('[Twilio] Loaded local file. Version:', Twilio.Device && Twilio.Device.version);
+        enableInit();
+      } else {
+        console.warn('Twilio SDK not found. Ensure twilio.min.js is at wwwroot/lib/twilio/twilio.min.js');
+      }
+    }
+    // Defer until body parsed
+    window.addEventListener('DOMContentLoaded', ()=>setTimeout(checkTwilio, 200));
+  </script>
+</head>
+<body>
+<h2>Twilio Voice WebRTC Test</h2>
+<div>
+  <label>Identity: <input id="identity" placeholder="agent" /></label>
+  <button id="btnInit">Init Device</button>
+</div>
+<div>
+  <label>Call To (E.164 or client identity): <input id="callTo" placeholder="+63917xxxxxxx" size="25" /></label>
+  <button id="btnCall" disabled>Call</button>
+  <button id="btnHangup" disabled>Hangup</button>
+</div>
+<div class="status">Status: <span id="status">Not initialized</span></div>
+<h4>Logs</h4>
+<div id="log"></div>
+<script>
+  const logEl = document.getElementById('log');
+  const statusEl = document.getElementById('status');
+  const initBtn = document.getElementById('btnInit');
+  initBtn.disabled = true;
+  let device;
+
+  const urlParams = new URLSearchParams(window.location.search);
+  const DEBUG_LEVEL = parseInt(urlParams.get('debug') || '0', 10) || 0;
+  log(`Page loaded. Raw query='${window.location.search}' Parsed DEBUG_LEVEL=${DEBUG_LEVEL}`);
+
+  function log(msg){
+    const time = new Date().toLocaleTimeString();
+    logEl.textContent += `[${time}] ${msg}\n`;
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  async function getToken(identity){
+    const dbg = DEBUG_LEVEL > 0 ? `&debug=${DEBUG_LEVEL}` : '';
+  const requestUrl = `/token?identity=${encodeURIComponent(identity)}${dbg}`;
+  log(`Fetching token URL: ${requestUrl}`);
+  const resp = await fetch(requestUrl);
+    if(!resp.ok){
+      const txt = await resp.text();
+      throw new Error(`Token endpoint ${resp.status}: ${txt}`);
+    }
+    return resp.json();
+  }
+
+  let initialized = false;
+  // Verify SDK loaded
+  window.addEventListener('load', () => {
+    setTimeout(()=>{ if (typeof Twilio === 'undefined') log('WARNING: Twilio SDK not yet loaded (network delay?).'); }, 1200);
+  });
+  function enableInit(){ initBtn.disabled = false; }
+  initBtn.onclick = async () => {
+    if(initialized){ log('Already initialized. Refresh page to re-init.'); return; }
+    try{
+      const identityInput = document.getElementById('identity');
+      const identity = identityInput.value || 'agent';
+      log('Requesting token...');
+      const { token, identity: actualId } = await getToken(identity);
+      // Decode header/payload locally (no signature verify) to show iss/sub quickly
+      try {
+        const parts = token.split('.');
+        if(parts.length>=2){
+          const b64 = str=>atob(str.replace(/-/g,'+').replace(/_/g,'/') + '='.repeat((4 - str.length %4)%4));
+          const payload = JSON.parse(b64(parts[1]));
+          log(`Token received (len=${token.length}) iss=${payload.iss?.slice(0,4)}... sub=${payload.sub?.slice(0,4)}... debug=${DEBUG_LEVEL}`);
+        }
+      } catch { log('Token decode preview failed'); }
+      // If backend returned debug fields (debug=1/2) try to log them
+      if (DEBUG_LEVEL > 0) {
+        try {
+          // Re-fetch last token response with debug fields (since we already have only token+identity). Simpler: call again.
+          const dbgResp = await fetch(`/token?identity=${encodeURIComponent(identity)}&debug=${DEBUG_LEVEL}`);
+          if (dbgResp.ok) {
+            const dbgJson = await dbgResp.json();
+            if (dbgJson.iss || dbgJson.sub) {
+              log(`Backend debug: iss=${(dbgJson.iss||'').slice(0,8)}... sub=${(dbgJson.sub||'').slice(0,8)}... exp=${dbgJson.exp}`);
+            }
+          }
+        } catch {}
+      }
+  if (typeof Twilio === 'undefined') { log('Twilio still not loaded. Aborting init.'); return; }
+  log('Creating device...');
+  device = new Twilio.Device(token, { logLevel: DEBUG_LEVEL>0 ? 'debug' : 'error' });
+
+      device.on('registered', () => { statusEl.textContent = `Registered as ${actualId}`; log('Device registered'); document.getElementById('btnCall').disabled=false; initialized = true; });
+      device.on('error', e => { log('Error: '+ e.message + (e.twilioErrorCode ? ' (code '+e.twilioErrorCode+')' : '')); });
+      device.on('incoming', conn => { log('Incoming call'); conn.accept(); document.getElementById('btnHangup').disabled=false; });
+      device.on('connect', conn => { log('Connected'); document.getElementById('btnHangup').disabled=false; });
+      device.on('disconnect', conn => { log('Disconnected'); document.getElementById('btnHangup').disabled=true; });
+
+      log('Registering device...');
+      try {
+        await device.register();
+        log('Register request sent');
+      } catch(regErr){
+        log('Register failed: ' + regErr.message);
+      }
+    }catch(e){ log('Init failed: '+ e.message); }
+  };
+
+  document.getElementById('btnCall').onclick = async () => {
+    const to = document.getElementById('callTo').value.trim();
+    if(!to) return;
+    log('Calling ' + to);
+    const opts = { params: { To: to } };
+    try {
+      const call = await device.connect(opts); // Promise resolves with Call
+      if(!call){ log('connect() resolved with null/undefined'); return; }
+      log('Call object received, attaching events');
+      call.on('accept', () => log('Call accepted (media established)'));
+      call.on('disconnect', () => log('Call disconnected'));
+      call.on('cancel', () => log('Call canceled before answer'));
+      call.on('error', e => log('Call error: '+ e.message + (e.twilioErrorCode? ' code '+e.twilioErrorCode:'')));
+      call.on('ringing', () => log('Remote ringing...'));
+    } catch(e){
+      log('device.connect error: '+ e.message);
+    }
+  };
+
+  document.getElementById('btnHangup').onclick = () => {
+    if(device) device.disconnectAll();
+  };
+</script>
+</body>
+</html>

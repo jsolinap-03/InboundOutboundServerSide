@@ -1,0 +1,35 @@
+# Build artifacts
+**/bin/
+**/obj/
+
+# User-specific files
+*.user
+*.rsuser
+*.suo
+*.userprefs
+
+# Logs
+logs/
+**/logs/
+*.log
+
+# Secrets / local config (do NOT commit real values)
+InboundOutboundServerSide/InboundOutboundServerSide/appsettings.Development.json
+appsettings.Development.json
+secrets.json
+.env
+
+# VS / IDE
+.vs/
+.idea/
+*.swp
+
+# Generated
+LaunchSettings.json
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Node (if later added for frontend)
+node_modules/

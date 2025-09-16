@@ -1,0 +1,6 @@
+@InboundOutboundServerSide_HostAddress = http://localhost:5030
+
+GET {{InboundOutboundServerSide_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
